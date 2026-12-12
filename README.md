@@ -127,7 +127,7 @@ python3 backend/main.py
 
 | Nama | NIM | Peran |
 | :--- | :---: | :--- |
-| **Nurizki** | `15-2025-035` | Ketua, Backend Python, Multithreading, & API |
+| **Nurizki** | `15-2025-035` | Backend Python, Multithreading, & API |
 | **Ferdian Rayhan** | `15-2025-021` | Hardware Wiring, Maket Fisik, QA & Kalibrasi |
 | **Farell Muhammad Rasaki** | `15-2025-003` | Database MySQL, Frontend Web Dashboard, & Dokumentasi |
 
