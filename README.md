@@ -1,6 +1,6 @@
 # 🌿 Lihat Kebunku (AgroGuard Pi)
 
-**Sistem Mitigasi Kelembapan, Hama Malam Hari, dan Pemantauan Pertumbuhan Pangan Berbasis *Edge Computing* Raspberry Pi & MySQL**
+**Sistem Mitigasi Kelembapan, Hama Malam Hari, dan Pemantauan Pertumbuhan Pangan Berbasis *Edge Computing* Raspberry Pi & PostgreSQL/Supabase**
 
 Proyek ini dikembangkan untuk mata kuliah **Praktikum Pemrograman Dasar** — Program Studi Informatika, **Institut Teknologi Nasional Bandung (Itenas)**.
 
@@ -8,22 +8,22 @@ Proyek ini dikembangkan untuk mata kuliah **Praktikum Pemrograman Dasar** — Pr
 
 ## 📖 Deskripsi Singkat
 
-**Lihat Kebunku (AgroGuard Pi)** adalah purwarupa *Smart Agri-Storage & Nursery* dengan arsitektur **100% kering (*Dry Setup*)** dan ***Offline-First Local Server*** untuk melindungi area persemaian bibit tanaman serta penyimpanan hasil panen (beras/gabah/biji-bijian) dari dua ancaman utama:
+**Lihat Kebunku (AgroGuard Pi)** adalah purwarupa *Smart Agri-Storage & Nursery* dengan arsitektur **100% kering (*Dry Setup*)** dan ***Offline-First Local Server*** (SQLite lokal sebagai default; Supabase PostgreSQL opsional memerlukan internet) untuk melindungi area persemaian bibit tanaman serta penyimpanan hasil panen (beras/gabah/biji-bijian) dari dua ancaman utama:
 
 1. **Jamur akibat kelembapan tinggi:** Menggunakan sensor DHT22 dan algoritma *Moving Trend* (struktur data `list` Python) untuk membuka ventilasi lebih awal ($45^\circ$) saat kelembapan naik cepat ($\ge 3\%$ dalam 5 sampel terakhir), serta menyalakan kipas *exhaust* + membuka ventilasi penuh ($90^\circ$) saat kelembapan $> 70\%$ RH atau suhu $> 32^\circ\text{C}$.
 2. **Serangan hama malam hari:** Menggunakan kombinasi sensor PIR dan Ultrasonik HC-SR04 pada celah masuk dengan filter **Mode Terkunci**. Saat hama terdeteksi di malam hari (`18:00–05:59`), sistem menyalakan **LED UV-A 395 nm**, **Vibration Motor** pada alas penyimpanan, **Active Buzzer**, serta mengambil foto bukti lokal menggunakan **`fswebcam`**.
 
-Seluruh data sensor dan catatan fase pertumbuhan hari ke hari disimpan ke database **MySQL (`db_agroguard`)** dan dapat dipantau serta dikendalikan secara dua arah melalui **Web Dashboard (Flask)**.
+Seluruh data sensor dan catatan fase pertumbuhan disimpan ke **SQLite lokal** secara default atau **PostgreSQL di Supabase** bila diaktifkan. Data dapat dipantau serta dikendalikan secara dua arah melalui **Web Dashboard (Flask)**.
 
 ---
 
 ## ✨ Fitur Utama
 
 - **100% Dry Setup:** Seluruh rangkaian elektronik berada di lingkungan kering sehingga aman untuk perangkat Raspberry Pi pinjaman.
-- **100% Offline-First Edge Server:** Server web (Flask), database (MySQL/MariaDB), dan penyimpanan foto bukti berjalan mandiri di jaringan lokal Raspberry Pi tanpa ketergantungan internet.
+- **Offline-First Edge Server:** Server web (Flask), SQLite lokal, dan penyimpanan foto bukti berjalan di jaringan lokal tanpa internet. Supabase PostgreSQL tersedia sebagai opsi saat koneksi internet tersedia.
 - **Algoritma Mitigasi Preventif (*Moving Trend*):** Menghitung laju kenaikan kelembapan dari 5 sampel terakhir untuk membuka ventilasi lebih awal sebelum jamur tumbuh.
 - **Pengusiran Hama Multi-Indra + Kamera Ringan:** Kombinasi cahaya UV-A 395 nm (malam hari), getaran alas (*vibration motor*), suara (*active buzzer*), dan tangkapan foto bukti otomatis via `fswebcam` (ringan tanpa beban OpenCV).
-- **Database Relasional MySQL + Fallback SQLite:** Otomatis menggunakan SQLite lokal (`agroguard_local.db`) saat diuji di laptop Windows, dan MySQL/MariaDB saat berjalan di Raspberry Pi.
+- **Database PostgreSQL/Supabase + Fallback SQLite:** Default memakai SQLite lokal (`agroguard_local.db`); koneksi PostgreSQL Supabase dipakai jika `USE_SUPABASE=True` dan `DATABASE_URL` tersedia.
 - **Web Dashboard Dua Arah & REST API (CORS Aktif):** Pantau suhu/kelembapan *real-time*, ubah *Mode Terkunci*, aktifkan *Simulasi Malam*, lakukan *Manual Override* aktuator, dan catat progres pertumbuhan harian.
 - **Mode Simulasi Otomatis:** Program tetap bisa dijalankan penuh di laptop tanpa perangkat keras Raspberry Pi.
 
@@ -41,7 +41,7 @@ kebunku/
 │   ├── requirements.txt             # Daftar dependensi Python
 │   ├── main.py                      # Program utama (3 Thread: Sensor, Kamera, Flask API)
 │   ├── hardware.py                  # Kontrol sensor & aktuator (Mode BCM + Simulasi)
-│   ├── schema.sql                   # Skrip pembuatan database & 2 tabel MySQL
+│   ├── schema.sql                   # Skrip pembuatan schema & tabel PostgreSQL
 │   └── agroguard_local.db           # Otomatis dibuat saat mode simulasi SQLite di laptop
 └── frontend/                        # Antarmuka Web Dashboard
     ├── templates/
@@ -74,18 +74,15 @@ kebunku/
 
 ## ⚙️ Konfigurasi Lingkungan (`backend/.env`)
 
-Salin file `backend/.env.example` menjadi `backend/.env`, lalu sesuaikan isinya:
+Salin file `backend/.env.example` menjadi `backend/.env`. SQLite lokal dipakai secara default. Untuk Supabase, aktifkan `USE_SUPABASE` dan isi `DATABASE_URL` dengan connection string dari proyek Supabase:
 
 ```env
-USE_MYSQL=False
-DB_HOST=127.0.0.1
-DB_USER=agroguard
-DB_PASSWORD=password123
-DB_NAME=db_agroguard
+USE_SUPABASE=False
+DATABASE_URL=
 ```
 
-- Gunakan `USE_MYSQL=False` untuk uji coba cepat di laptop Windows (otomatis memakai SQLite lokal).
-- Ubah ke `USE_MYSQL=True` saat menjalankan di Raspberry Pi dengan server MariaDB/MySQL aktif.
+- Biarkan `USE_SUPABASE=False` untuk mode lokal/offline dengan SQLite.
+- Ubah ke `USE_SUPABASE=True` dan isi `DATABASE_URL` untuk memakai PostgreSQL Supabase. Jangan commit file `.env` atau membagikan connection string.
 
 ---
 
@@ -126,19 +123,17 @@ Buka browser dan akses: **`http://127.0.0.1:5000`** (atau `/api/status` untuk ce
 ### 2. Menjalankan di Raspberry Pi (Hardware Lengkap)
 
 ```bash
-# Update sistem dan install paket pendukung (kamera ringan, GPIO, MariaDB)
+# Update sistem dan install paket pendukung (kamera ringan & GPIO)
 sudo apt update
-sudo apt install -y python3-pip libgpiod2 mariadb-server fswebcam
+sudo apt install -y python3-pip libgpiod2 fswebcam
 
 # Install pustaka Python utama & hardware
 pip install -r backend/requirements.txt
 pip install RPi.GPIO adafruit-circuitpython-dht
 # Catatan: Khusus Raspberry Pi 5, gunakan 'pip install rpi-lgpio' sebagai pengganti RPi.GPIO
 
-# Impor skema database MySQL
-sudo mysql < backend/schema.sql
-
-# Ubah USE_MYSQL=True di backend/.env, lalu jalankan program utama
+# Untuk Supabase, atur USE_SUPABASE=True dan DATABASE_URL di backend/.env.
+# Schema dan tabel dibuat otomatis saat backend pertama kali berjalan.
 python3 backend/main.py
 ```
 
@@ -152,7 +147,7 @@ python3 backend/main.py
 | :--- | :---: | :--- |
 | **Nurizki** | `15-2025-035` | Backend Python, Multithreading, & API |
 | **Ferdian Rayhan** | `15-2025-021` | Hardware Wiring, Maket Fisik, QA & Kalibrasi |
-| **Farell Muhammad Rasaki** | `15-2025-003` | Database MySQL, Frontend Web Dashboard, & Dokumentasi |
+| **Farell Muhammad Rasaki** | `15-2025-003` | Database PostgreSQL/Supabase, Frontend Web Dashboard, & Dokumentasi |
 
 ---
 

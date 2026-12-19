@@ -11,10 +11,10 @@ from flask_cors import CORS
 from hardware import HardwareController
 
 try:
-    import mysql.connector
-    MYSQL_AVAILABLE = True
+    import psycopg2
+    PSYCOPG2_AVAILABLE = True
 except ImportError:
-    MYSQL_AVAILABLE = False
+    PSYCOPG2_AVAILABLE = False
 
 # ==========================================================
 # KONFIGURASI PATH & ENVIRONMENT (.env)
@@ -34,13 +34,8 @@ BATAS_SUHU_MAX = 32.0             # °C
 KENAIKAN_TREN_PREVENTIF = 3.0     # Kenaikan % RH dalam 5 sampel terakhir
 BATAS_JARAK_CELAH = 15.0          # cm
 
-USE_MYSQL = os.getenv("USE_MYSQL", "False").lower() == "true"
-MYSQL_CONFIG = {
-    "host": os.getenv("DB_HOST", "127.0.0.1"),
-    "user": os.getenv("DB_USER", "agroguard"),
-    "password": os.getenv("DB_PASSWORD", "password123"),
-    "database": os.getenv("DB_NAME", "db_agroguard"),
-}
+USE_SUPABASE = os.getenv("USE_SUPABASE", "False").lower() == "true"
+DATABASE_URL = os.getenv("DATABASE_URL", "")
 SQLITE_DB = os.path.join(BASE_DIR, "agroguard_local.db")
 
 # ==========================================================
@@ -85,90 +80,124 @@ state = {
 
 
 # ==========================================================
-# FUNGSI DATABASE (MySQL dengan Fallback SQLite)
+# FUNGSI DATABASE (Supabase PostgreSQL + Fallback SQLite)
 # ==========================================================
 def get_db_connection():
-    if USE_MYSQL and MYSQL_AVAILABLE:
+    if USE_SUPABASE and PSYCOPG2_AVAILABLE and DATABASE_URL:
         try:
-            return mysql.connector.connect(**MYSQL_CONFIG), "mysql"
+            return psycopg2.connect(DATABASE_URL), "postgres"
         except Exception as e:
-            print(f"[DB] Gagal koneksi MySQL ({e}), beralih ke SQLite lokal.")
+            print(f"[DB] Gagal koneksi Supabase ({e}), beralih ke SQLite lokal.")
     return sqlite3.connect(SQLITE_DB, check_same_thread=False), "sqlite"
 
 
 def inisialisasi_database():
     conn, db_type = get_db_connection()
     cursor = conn.cursor()
-    if db_type == "sqlite":
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS log_sensor_mitigasi (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                waktu TEXT NOT NULL,
-                suhu REAL NOT NULL,
-                kelembapan REAL NOT NULL,
-                tren_naik REAL DEFAULT 0.0,
-                waktu_malam INTEGER NOT NULL,
-                terdeteksi_hama INTEGER NOT NULL,
-                status_uv TEXT NOT NULL,
-                status_getaran TEXT NOT NULL,
-                status_kipas TEXT NOT NULL,
-                sudut_servo INTEGER DEFAULT 0
-            )
-        """)
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS progres_pertumbuhan_harian (
-                hari_ke INTEGER PRIMARY KEY,
-                tanggal TEXT NOT NULL,
-                fase_pertumbuhan TEXT NOT NULL,
-                rata_suhu_harian REAL NOT NULL,
-                rata_kelembapan_harian REAL NOT NULL,
-                total_gangguan_hama INTEGER DEFAULT 0,
-                catatan_kondisi TEXT
-            )
-        """)
+    try:
+        if db_type == "postgres":
+            cursor.execute("CREATE SCHEMA IF NOT EXISTS kebunku;")
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS kebunku.log_sensor_mitigasi (
+                    id BIGSERIAL PRIMARY KEY,
+                    waktu TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    suhu REAL NOT NULL,
+                    kelembapan REAL NOT NULL,
+                    tren_naik REAL DEFAULT 0.0,
+                    waktu_malam BOOLEAN NOT NULL,
+                    terdeteksi_hama BOOLEAN NOT NULL,
+                    status_uv VARCHAR(10) NOT NULL,
+                    status_getaran VARCHAR(10) NOT NULL,
+                    status_kipas VARCHAR(10) NOT NULL,
+                    sudut_servo INT DEFAULT 0
+                );
+            """)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS kebunku.progres_pertumbuhan_harian (
+                    hari_ke INT PRIMARY KEY,
+                    tanggal DATE NOT NULL,
+                    fase_pertumbuhan VARCHAR(60) NOT NULL,
+                    rata_suhu_harian REAL NOT NULL,
+                    rata_kelembapan_harian REAL NOT NULL,
+                    total_gangguan_hama INT DEFAULT 0,
+                    catatan_kondisi TEXT
+                );
+            """)
+            print("[DB] Terhubung ke Supabase PostgreSQL (schema: kebunku).")
+        else:
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS log_sensor_mitigasi (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    waktu TEXT NOT NULL,
+                    suhu REAL NOT NULL,
+                    kelembapan REAL NOT NULL,
+                    tren_naik REAL DEFAULT 0.0,
+                    waktu_malam INTEGER NOT NULL,
+                    terdeteksi_hama INTEGER NOT NULL,
+                    status_uv TEXT NOT NULL,
+                    status_getaran TEXT NOT NULL,
+                    status_kipas TEXT NOT NULL,
+                    sudut_servo INTEGER DEFAULT 0
+                )
+            """)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS progres_pertumbuhan_harian (
+                    hari_ke INTEGER PRIMARY KEY,
+                    tanggal TEXT NOT NULL,
+                    fase_pertumbuhan TEXT NOT NULL,
+                    rata_suhu_harian REAL NOT NULL,
+                    rata_kelembapan_harian REAL NOT NULL,
+                    total_gangguan_hama INTEGER DEFAULT 0,
+                    catatan_kondisi TEXT
+                )
+            """)
+            print("[DB] Menggunakan SQLite lokal (agroguard_local.db).")
         conn.commit()
-    cursor.close()
-    conn.close()
+    finally:
+        cursor.close()
+        conn.close()
 
 
 def simpan_log_dan_harian(data):
     conn, db_type = get_db_connection()
     cursor = conn.cursor()
-    ph = "%s" if db_type == "mysql" else "?"
+    tanggal = datetime.now().strftime("%Y-%m-%d")
 
     try:
-        cursor.execute(f"""
-            INSERT INTO log_sensor_mitigasi
-            (waktu, suhu, kelembapan, tren_naik, waktu_malam, terdeteksi_hama,
-             status_uv, status_getaran, status_kipas, sudut_servo)
-            VALUES ({", ".join([ph] * 10)})
-        """, (
+        tabel_log = "kebunku.log_sensor_mitigasi" if db_type == "postgres" else "log_sensor_mitigasi"
+        placeholder = "%s" if db_type == "postgres" else "?"
+        nilai_log = (
             data["waktu"],
             data["suhu"],
             data["kelembapan"],
             data["tren_naik"],
-            int(data["waktu_malam"]),
-            int(data["status_hama"].startswith("BAHAYA_HAMA")),
+            bool(data["waktu_malam"]),
+            bool(data["status_hama"].startswith("BAHAYA_HAMA")),
             "ON" if data["uv_on"] else "OFF",
             "ON" if data["getar_on"] else "OFF",
             "ON" if data["kipas_on"] else "OFF",
             data["sudut_servo"],
-        ))
+        )
+        cursor.execute(f"""
+            INSERT INTO {tabel_log}
+            (waktu, suhu, kelembapan, tren_naik, waktu_malam, terdeteksi_hama,
+             status_uv, status_getaran, status_kipas, sudut_servo)
+            VALUES ({", ".join([placeholder] * len(nilai_log))})
+        """, nilai_log)
 
-        tanggal = datetime.now().strftime("%Y-%m-%d")
-        if db_type == "mysql":
+        if db_type == "postgres":
             cursor.execute("""
-                INSERT INTO progres_pertumbuhan_harian
+                INSERT INTO kebunku.progres_pertumbuhan_harian
                 (hari_ke, tanggal, fase_pertumbuhan, rata_suhu_harian,
                  rata_kelembapan_harian, total_gangguan_hama, catatan_kondisi)
                 VALUES (%s, %s, %s, %s, %s, %s, %s)
-                ON DUPLICATE KEY UPDATE
-                    tanggal = VALUES(tanggal),
-                    fase_pertumbuhan = VALUES(fase_pertumbuhan),
-                    rata_suhu_harian = VALUES(rata_suhu_harian),
-                    rata_kelembapan_harian = VALUES(rata_kelembapan_harian),
-                    total_gangguan_hama = VALUES(total_gangguan_hama),
-                    catatan_kondisi = VALUES(catatan_kondisi)
+                ON CONFLICT (hari_ke) DO UPDATE SET
+                    tanggal = EXCLUDED.tanggal,
+                    fase_pertumbuhan = EXCLUDED.fase_pertumbuhan,
+                    rata_suhu_harian = EXCLUDED.rata_suhu_harian,
+                    rata_kelembapan_harian = EXCLUDED.rata_kelembapan_harian,
+                    total_gangguan_hama = EXCLUDED.total_gangguan_hama,
+                    catatan_kondisi = EXCLUDED.catatan_kondisi
             """, (
                 data["hari_ke"], tanggal, data["fase_pertumbuhan"],
                 data["suhu"], data["kelembapan"],
@@ -384,13 +413,14 @@ def api_harian():
         simpan_log_dan_harian(snapshot)
         return jsonify({"ok": True})
 
-    conn, _ = get_db_connection()
+    conn, db_type = get_db_connection()
     cursor = conn.cursor()
+    tabel = "kebunku.progres_pertumbuhan_harian" if db_type == "postgres" else "progres_pertumbuhan_harian"
     try:
-        cursor.execute("""
+        cursor.execute(f"""
             SELECT hari_ke, tanggal, fase_pertumbuhan, rata_suhu_harian,
                    rata_kelembapan_harian, total_gangguan_hama, catatan_kondisi
-            FROM progres_pertumbuhan_harian
+            FROM {tabel}
             ORDER BY hari_ke ASC
         """)
         rows = cursor.fetchall()
